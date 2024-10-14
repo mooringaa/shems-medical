@@ -1,0 +1,155 @@
+(function () {
+"use strict";
+
+// Utility function to create a PerformanceObserver for specific events
+function createObserver(type, callback) {
+  var observer = new PerformanceObserver(function (list) {
+list.getEntries().forEach(callback);
+});
+
+observer.observe({ type: type, buffered: true });
+
+  return function disconnectObserver() {
+  if (observer) {
+observer.disconnect();
+}
+};
+}
+
+  var disconnectCLS, disconnectLCP, disconnectElementTiming, disconnectMarks, disconnectMeasures;
+
+// Clean up all performance observers
+function cleanupObservers() {
+disconnectCLS && disconnectCLS();
+disconnectLCP && disconnectLCP();
+disconnectElementTiming && disconnectElementTiming();
+disconnectMarks && disconnectMeasures();
+}
+
+// Extract specific nested properties safely
+function getNestedValue(obj, keys) {
+return keys.reduce((value, key) => (value ? value[key] : undefined), obj);
+}
+
+// Parse custom properties from the dataset
+function parseCustomProperties(data) {
+try {
+  const parsed = JSON.parse(data);
+  return JSON.stringify(parsed);
+} catch (e) {
+  return null;
+}
+}
+
+// General utility for safely accessing dataset properties
+function getDatasetValue(key, context, defaultValue = '') {
+return context.t?.dataset?.[key] || defaultValue;
+}
+
+// Helper functions for specific performance metrics
+function observeCLS(metrics) {
+  if (!window.LayoutShift) return;
+
+  let cumulativeLayoutShift = 0;
+  disconnectCLS = createObserver('layout-shift', (entry) => {
+  if (!entry.hadRecentInput) {
+  cumulativeLayoutShift += entry.value;
+metrics.cumulative_layout_shift = parseFloat(cumulativeLayoutShift.toFixed(3));
+}
+});
+}
+
+  function observeLCP(metrics) {
+  if (!window.LargestContentfulPaint) return;
+
+  disconnectLCP = createObserver('largest-contentful-paint', (entry) => {
+metrics.largest_contentful_paint = Math.round(entry.startTime);
+});
+}
+
+  function observeElementTiming(metrics) {
+  if (!window.PerformanceElementTiming) return;
+
+  const element = document.querySelector("[data-bilmur-mie]");
+  if (element && element.hasAttribute("elementtiming")) {
+  disconnectElementTiming = createObserver('element', (entry) => {
+  if (entry.element === element) {
+metrics.mie_renderTime = Math.round(entry.renderTime);
+}
+});
+}
+}
+
+  function observeCustomMarksAndMeasures(metrics, config) {
+  if (!window.PerformanceMeasure || !window.PerformanceMark) return;
+
+  const customMarks = {};
+  const customMeasures = {};
+
+  function handlePerformanceEntry(entry) {
+  const name = entry.name.replace(/^\d/, "_").replace(/\W/g, "_");
+
+  if (entry.entryType === 'mark' && config.o.some(prefix => entry.name.startsWith(prefix))) {
+customMarks[name] = Math.round(entry.startTime);
+} else if (entry.entryType === 'measure' && config.i.some(prefix => entry.name.startsWith(prefix))) {
+customMeasures[name] = Math.round(entry.duration);
+}
+
+  if (Object.keys(customMarks).length) metrics.custom_marks = JSON.stringify(customMarks);
+  if (Object.keys(customMeasures).length) metrics.custom_measures = JSON.stringify(customMeasures);
+}
+
+  disconnectMarks = createObserver('mark', handlePerformanceEntry);
+  disconnectMeasures = createObserver('measure', handlePerformanceEntry);
+}
+
+// Main performance metrics collection function
+function collectPerformanceMetrics(metrics, config) {
+observeCLS(metrics);
+observeLCP(metrics);
+observeElementTiming(metrics);
+observeCustomMarksAndMeasures(metrics, config);
+}
+
+// Function to handle and send performance data
+function sendPerformanceData(metrics) {
+  const queryString = Object.keys(metrics)
+  .map(key => `${encodeURIComponent(key)}=${encodeURIComponent(metrics[key])}`)
+  .join('&');
+
+  if (queryString) {
+  new Image().src = `https://pixel.wp.com/boom.gif?bilmur=1&${queryString}`;
+}
+}
+
+// Initialize metrics collection and set up performance observers
+function init() {
+  const metrics = {};
+
+// Add more setup logic here if needed
+
+collectPerformanceMetrics(metrics, {
+  i: getDatasetValue('customMeasuresPrefixes', {}, '').split(','),
+o: getDatasetValue('customMarksPrefixes', {}, '').split(',')
+});
+
+// Handle the visibility state and load event
+if (document.readyState === 'complete') {
+sendPerformanceData(metrics);
+} else {
+    window.addEventListener('load', () => setTimeout(() => sendPerformanceData(metrics), 2000));
+  }
+
+// Clean up observers on visibility change
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+cleanupObservers();
+sendPerformanceData(metrics);
+}
+});
+}
+
+// Start the script
+init();
+})();
+
